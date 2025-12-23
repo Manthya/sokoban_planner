@@ -1,0 +1,22 @@
+# Sokoplan - LLM-Guided Sokoban Solver
+
+## Required Packages
+openai>=1.0.0
+python-dotenv>=1.0.0
+
+## Optional Development Tools
+pytest>=7.4.0
+black>=23.0.0
+mypy>=1.5.0
+
+
+# Core
+tqdm>=4.66.0
+
+# If using HFLLMPolicy:
+torch>=2.2.0
+transformers>=4.44.0
+accelerate>=0.33.0
+
+# Optional (helps on many GPUs for 4-bit loading; only if you set it up)
+# bitsandbytes>=0.43.0

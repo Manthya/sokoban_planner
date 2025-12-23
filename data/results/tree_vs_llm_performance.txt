@@ -1,0 +1,118 @@
+
+
+
+================================================================================
+                    SOKOBAN SOLVER PERFORMANCE COMPARISON
+                         Microban Dataset (155 Levels)
+================================================================================
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. BASELINE ALGORITHMS (No LLM)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+┌─────────────────────────────────────────────────────────────────────────┐
+│ A. PUSH-MACRO STRATEGY (Action Space: Push Operations)                 │
+└─────────────────────────────────────────────────────────────────────────┘
+
+Algorithm         Solved      Success Rate    Ranking
+───────────────────────────────────────────────────────────────
+Push-WA* (1.5)    121/155     78.1%          ⭐ Best Baseline
+Push-A*           118/155     76.1%          2nd Place
+Push-BFS          117/155     75.5%          3rd Place
+Push-IDDFS         92/155     59.4%          4th Place
+Push-Beam (32)     65/155     41.9%          5th Place
+Push-MCTS          43/155     27.7%          Weakest
+
+Key Insight: Push-macro with WA* achieves best baseline performance
+            Weighted heuristics (w=1.5) balance speed and optimality
+
+
+┌─────────────────────────────────────────────────────────────────────────┐
+│ B. MOVE-BASED STRATEGY (Action Space: Individual Moves)                │
+└─────────────────────────────────────────────────────────────────────────┘
+
+Algorithm         Solved      Success Rate    Ranking
+───────────────────────────────────────────────────────────────
+WA* (2.0)          89/155     57.4%          ⭐ Best Move-Based
+A*                 86/155     55.5%          2nd Place
+WA* (1.5)          86/155     55.5%          2nd Place (tie)
+BFS                85/155     54.8%          4th Place
+Beam (64)          47/155     30.3%          5th Place
+Beam (32)          34/155     21.9%          6th Place
+MCTS                1/155      0.6%          Failed
+
+Key Insight: Move-based significantly underperforms push-macro
+            Fine-grained actions create exponentially larger search space
+            MCTS fails completely with move-level granularity
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+2. LLM-GUIDED HYBRID ALGORITHMS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+┌─────────────────────────────────────────────────────────────────────────┐
+│ Plateau-Adaptive LLM Integration (Qwen2.5:3B)                          │
+└─────────────────────────────────────────────────────────────────────────┘
+
+Algorithm            Solved    Rate    Avg Time   LLM Calls   Performance
+─────────────────────────────────────────────────────────────────────────────
+WA* + LLM (Ours)     144/155   92.9%   367.1s     250.6      ⭐⭐⭐ BEST
+Beam + LLM           134/155   86.5%   412.4s     325.9      ⭐⭐ Good
+MCTS + LLM            57/155   36.8%   117.3s     160.3      ⭐ Weak
+
+Performance Analysis:
+─────────────────────────────────────────────────────────────────────────────
+
+┌─────────────────────────┐
+│ WA* + LLM (Our Method)  │  ⭐ WINNER
+├─────────────────────────┴────────────────────────────────────────────────┐
+│ • Highest solve rate: 92.9% (+14.8% vs Push-WA*)                        │
+│ • Moderate time: 367.1s (faster than Beam)                              │
+│ • Efficient LLM usage: 250.6 calls (23% less than Beam)                 │
+│ • Plateau detection: Calls LLM only when stuck                          │
+│ • Dynamic blending: 0%-90% LLM dominance based on search state          │
+│                                                                           │
+│ Why it wins: Balances exploration (A*) with strategic LLM guidance      │
+└───────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────┐
+│ Beam Search + LLM       │  ⭐⭐ Runner-up
+├─────────────────────────┴────────────────────────────────────────────────┐
+│ • High solve rate: 86.5%                                                 │
+│ • Slowest: 412.4s (12% slower than ours)                                │
+│ • Most LLM calls: 325.9 (30% more than ours)                            │
+│ • Fixed beam width: Prunes promising paths                              │
+│                                                                           │
+│ Trade-off: Good results but expensive computation                        │
+└───────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────┐
+│ MCTS + LLM              │  ⭐ Underperformer
+├─────────────────────────┴────────────────────────────────────────────────┐
+│ • Lowest solve rate: 36.8% (worse than pure Push-WA*)                   │
+│ • Fast per-puzzle: 117.3s (but solves fewer)                            │
+│ • Inefficient sampling: Needs many rollouts for complex puzzles         │
+│ • LLM integration weak: Prior doesn't overcome random simulation        │
+│                                                                           │
+│ Limitation: Sokoban's deterministic nature favors systematic search     │
+└───────────────────────────────────────────────────────────────────────────┘
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+3. KEY FINDINGS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✓ Push-Macro > Move-Based: 78.1% vs 57.4% (coarse actions essential)
+✓ LLM Guidance Effective: +14.8% improvement over best baseline
+✓ Plateau-First Strategy: Saves LLM calls while maintaining performance
+✓ WA* Foundation Crucial: Better than Beam or MCTS for this domain
+✓ MCTS Unsuitable: Performs poorly even with LLM (stochastic methods fail)
+
+Recommendation: Use WA* + Plateau-Adaptive LLM for Sokoban-like puzzles
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated: December 23, 2025
+Dataset: Microban (155 levels)
+LLM Model: Qwen2.5:3B (Ollama)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

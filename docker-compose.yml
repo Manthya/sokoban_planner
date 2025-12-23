@@ -1,0 +1,127 @@
+version: '3.8'
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: sokoplan-ollama
+    ports:
+      - "11435:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    command: serve
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    runtime: nvidia
+
+  model-loader:
+    image: ollama/ollama:latest
+    container_name: sokoplan-model-loader
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    entrypoint: ["/bin/sh"]
+    command: >
+      -c "
+      echo 'Waiting for Ollama to be ready...' &&
+      sleep 5 &&
+      echo 'Pulling qwen2.5:3b model...' &&
+      ollama pull qwen2.5:3b &&
+      echo 'Model loaded successfully!'
+      "
+    restart: "no"
+
+  api:
+    build: .
+    container_name: sokoplan-api
+    depends_on:
+      ollama:
+        condition: service_healthy
+      model-loader:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - OLLAMA_HOST=http://ollama:11434
+      - CUDA_VISIBLE_DEVICES=0
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    entrypoint: ["/app/entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    runtime: nvidia
+
+  ui:
+    build: .
+    container_name: sokoplan-ui
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8502:8502"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - API_URL=http://api:8000
+    volumes:
+      - ./data:/app/data
+      - ./ui:/app/ui
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "streamlit run ui/app.py 
+      --server.port 8502 
+      --server.address 0.0.0.0 > /dev/null 2>&1 &
+      sleep 3 &&
+      echo '' &&
+      echo '========================================' &&
+      echo 'Sokoplan UI is ready!' &&
+      echo 'Access at: http://localhost:8502' &&
+      echo 'API: http://localhost:8000' &&
+      echo '========================================' &&
+      echo '' &&
+      wait"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8502/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  ollama-data:
+    driver: local
+
+networks:
+  default:
+    name: sokoplan-network
