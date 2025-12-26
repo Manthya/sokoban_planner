@@ -86,7 +86,11 @@ def get_push_actions(state: SokobanState) -> List[Tuple[str, Tuple[int, int], in
 
 def apply_push_action(state: SokobanState, direction: str, box_pos: Tuple[int, int]) -> SokobanState:
     """
-    Apply a push action to a state.
+    Apply a push action to a state (TELEPORTING VERSION - for backward compatibility).
+    
+    WARNING: This function TELEPORTS the player! 
+    For accurate search that matches real Sokoban dynamics, use apply_push_action_real() instead.
+    
     Returns new state after walking to push position and pushing.
     """
     # Direction deltas
@@ -111,3 +115,63 @@ def apply_push_action(state: SokobanState, direction: str, box_pos: Tuple[int, i
         targets=state.targets,
         player=new_box_pos  # Player ends up where box was
     )
+
+
+def apply_push_action_real(state: SokobanState, direction: str, box_pos: Tuple[int, int]):
+    """
+    Real push macro: actually walks player to push position using BFS, then executes push.
+    Returns (next_state, walk_cost) if successful, None otherwise.
+    
+    This ensures the solver searches in the same transition system as real Sokoban moves.
+    Use this for solvers that need executable solutions.
+    """
+    from collections import deque
+    
+    dir_map = {"U": (-1, 0), "D": (1, 0), "L": (0, -1), "R": (0, 1)}
+    
+    if direction not in dir_map:
+        return None
+    
+    dr, dc = dir_map[direction]
+    box_pos = tuple(box_pos)
+    push_from = (box_pos[0] - dr, box_pos[1] - dc)
+    
+    # Check if box exists
+    if box_pos not in state.boxes:
+        return None
+    
+    # Check if push_from is reachable
+    reachable = flood_fill_reachable(state)
+    if push_from not in reachable:
+        return None
+    
+    # BFS to find walk path to push_from
+    queue = deque([(state, 0)])
+    visited = {state.player}
+    
+    while queue:
+        current_state, walk_steps = queue.popleft()
+        
+        if current_state.player == push_from:
+            # Now execute the push
+            push_state = step(current_state, direction)
+            if push_state is None or push_state.boxes == current_state.boxes:
+                return None  # Push failed
+            
+            return (push_state, walk_steps)
+        
+        # Try all walk directions
+        for walk_dir in ["U", "D", "L", "R"]:
+            next_state = step(current_state, walk_dir)
+            
+            # Only walks (boxes unchanged)
+            if next_state is None or next_state.boxes != current_state.boxes:
+                continue
+            
+            if next_state.player in visited:
+                continue
+            
+            visited.add(next_state.player)
+            queue.append((next_state, walk_steps + 1))
+    
+    return None  # Cannot reach push position

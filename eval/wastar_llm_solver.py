@@ -16,7 +16,7 @@ from typing import Set, Tuple
 from sokoban.parser import parse_microban_file
 from sokoban.state import SokobanState
 from sokoban.simulator import corner_deadlock
-from sokoban.push_actions import get_push_actions, apply_push_action
+from sokoban.push_actions import get_push_actions, apply_push_action_real
 from policy.ollama_policy import OllamaPolicy
 
 
@@ -154,13 +154,14 @@ def plateau_first_astar_llm_compliant(
         
         # Process each push action
         for direction, box_pos, walk_cost in push_actions:
-            next_state = apply_push_action(current, direction, box_pos)
+            result = apply_push_action_real(current, direction, box_pos)
             
-            if next_state is None:
+            if result is None:
                 continue
             
+            next_state, real_walk_cost = result
             next_hash = hash(next_state)
-            new_g = g + walk_cost + 1
+            new_g = g + real_walk_cost + 1  # real walk steps + 1 push
             
             # Transposition table
             if next_hash in g_scores and g_scores[next_hash] <= new_g:
@@ -171,7 +172,7 @@ def plateau_first_astar_llm_compliant(
                 continue
             
             g_scores[next_hash] = new_g
-            new_action_history = action_history + [(direction, box_pos, walk_cost)]
+            new_action_history = action_history + [(direction, box_pos, real_walk_cost)]
             
             # Check goal
             if next_state.is_goal():

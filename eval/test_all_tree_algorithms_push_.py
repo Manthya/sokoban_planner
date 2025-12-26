@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from sokoban.parser import parse_microban_file
 from sokoban.state import SokobanState
 from sokoban.simulator import corner_deadlock
-from sokoban.push_actions import get_push_actions, apply_push_action  # Push-macro imports
+from sokoban.push_actions import get_push_actions, apply_push_action_real  # Push-macro imports
 
 # --- Push-Macro A* (Baseline from your optimized code, no LLM) ---
 @dataclass
@@ -74,9 +74,11 @@ def push_macro_astar(
             continue
         
         for direction, box_pos, walk_cost in push_actions:
-            next_state = apply_push_action(current, direction, box_pos)
-            if next_state is None:
+            result = apply_push_action_real(current, direction, box_pos)
+            if result is None:
                 continue
+            
+            next_state, real_walk_cost = result
             
             if prune_deadlocks and corner_deadlock(next_state):
                 continue
@@ -85,8 +87,8 @@ def push_macro_astar(
             if next_hash in visited:
                 continue
             
-            new_g = g + walk_cost + 1  # walk + push cost
-            new_path = path + [(direction, box_pos, walk_cost)]
+            new_g = g + real_walk_cost + 1  # real walk + push cost
+            new_path = path + [(direction, box_pos, real_walk_cost)]
             
             if next_state.is_goal():
                 return PushMacroResult(True, new_path, expansions, time.time() - t0)
@@ -122,15 +124,18 @@ def push_macro_bfs(start: SokobanState, max_expansions: int = 50000) -> PushMacr
         
         push_actions = get_push_actions(current)
         for direction, box_pos, walk_cost in push_actions:
-            next_state = apply_push_action(current, direction, box_pos)
-            if next_state is None or corner_deadlock(next_state):
+            result = apply_push_action_real(current, direction, box_pos)
+            if result is None:
+                continue
+            next_state, real_walk_cost = result
+            if corner_deadlock(next_state):
                 continue
             
             next_hash = hash(next_state)
             if next_hash in visited:
                 continue
             
-            new_path = path + [(direction, box_pos, walk_cost)]
+            new_path = path + [(direction, box_pos, real_walk_cost)]
             if next_state.is_goal():
                 return PushMacroResult(True, new_path, expansions, time.time() - t0)
             queue.append((next_state, new_path))
@@ -164,10 +169,13 @@ def push_macro_iddfs(start: SokobanState, max_depth: int = 50, max_expansions: i
             
             push_actions = get_push_actions(current)
             for direction, box_pos, walk_cost in reversed(push_actions):  # DFS order
-                next_state = apply_push_action(current, direction, box_pos)
-                if next_state is None or corner_deadlock(next_state):
+                result = apply_push_action_real(current, direction, box_pos)
+                if result is None:
                     continue
-                stack.append((next_state, path + [(direction, box_pos, walk_cost)], remaining_depth - 1))
+                next_state, real_walk_cost = result
+                if corner_deadlock(next_state):
+                    continue
+                stack.append((next_state, path + [(direction, box_pos, real_walk_cost)], remaining_depth - 1))
         
         depth += 1
     
@@ -198,16 +206,19 @@ def push_macro_beam_search(
             candidates = []
             
             for direction, box_pos, walk_cost in push_actions:
-                next_state = apply_push_action(current, direction, box_pos)
-                if next_state is None or corner_deadlock(next_state):
+                result = apply_push_action_real(current, direction, box_pos)
+                if result is None:
+                    continue
+                next_state, real_walk_cost = result
+                if corner_deadlock(next_state):
                     continue
                 
                 if next_state.is_goal():
-                    return PushMacroResult(True, path + [(direction, box_pos, walk_cost)], expansions, time.time() - t0)
+                    return PushMacroResult(True, path + [(direction, box_pos, real_walk_cost)], expansions, time.time() - t0)
                 
                 # Use heuristic score for ranking (lower h-value is better)
                 h_score = box_goal_heuristic(next_state)
-                candidates.append((h_score, next_state, path + [(direction, box_pos, walk_cost)]))
+                candidates.append((h_score, next_state, path + [(direction, box_pos, real_walk_cost)]))
             
             # Add all candidates to next_beams
             next_beams.extend(candidates)

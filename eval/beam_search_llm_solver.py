@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from sokoban.parser import parse_microban_file
 from sokoban.state import SokobanState
 from sokoban.simulator import corner_deadlock
-from sokoban.push_actions import get_push_actions, apply_push_action
+from sokoban.push_actions import get_push_actions, apply_push_action_real
 from policy.ollama_policy import OllamaPolicy
 
 
@@ -152,11 +152,12 @@ def beam_search_llm(
                     pass
             
             for direction, box_pos, walk_cost in push_actions:
-                next_state = apply_push_action(beam_state.state, direction, box_pos)
+                result = apply_push_action_real(beam_state.state, direction, box_pos)
                 
-                if next_state is None:
+                if result is None:
                     continue
                 
+                next_state, real_walk_cost = result
                 next_hash = hash(next_state)
                 
                 if next_hash in visited:
@@ -168,9 +169,9 @@ def beam_search_llm(
                 visited.add(next_hash)
                 expansions += 1
                 
-                new_g = beam_state.g_cost + walk_cost + 1
+                new_g = beam_state.g_cost + real_walk_cost + 1
                 new_h = box_goal_heuristic(next_state, heuristic_cache)
-                new_actions = beam_state.actions + [(direction, box_pos, walk_cost)]
+                new_actions = beam_state.actions + [(direction, box_pos, real_walk_cost)]
                 
                 is_llm_recommended = False
                 
