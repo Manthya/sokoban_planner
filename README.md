@@ -122,41 +122,6 @@ make shell
 
 ### Troubleshooting
 
-**GPU Issues:**
-
-GPU detection is automatic at runtime. Check what was detected:
-```bash
-docker compose logs api | grep "GPU\|CUDA"
-```
-
-Expected outputs:
-- ✓ GPU DETECTED - Using GPU acceleration
-- ⚠ CUDA not available - Using CPU
-
-**Build specific image variant:**
-
-By default, the Dockerfile builds with GPU base (CUDA 12.1), which works on both GPU and CPU systems.
-
-To explicitly build CPU-only variant:
-```bash
-docker build --target cpu-base -t sokoplan:cpu-only .
-# Then use: docker run -it sokoplan:cpu-only
-```
-
-To build GPU variant explicitly:
-```bash
-docker build --target gpu-base -t sokoplan:gpu .
-```
-
-If you have GPU but it's not detected:
-- Install nvidia-docker2: `sudo apt-get install nvidia-docker2`
-- Restart Docker: `sudo systemctl restart docker`
-- Check if GPU is accessible: `nvidia-smi`
-
-To manually enable GPU in docker-compose.yml (if auto-detection fails):
-1. Uncomment the `deploy` section in `docker-compose.yml` for `ollama` and `api` services
-2. Restart: `docker compose down && docker compose up -d`
-
 **Model not loaded?**
 ```bash
 docker compose logs model-loader
