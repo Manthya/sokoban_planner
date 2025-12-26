@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from sokoban.parser import parse_microban_file
 from sokoban.state import SokobanState
 from sokoban.simulator import corner_deadlock
-from sokoban.push_actions import get_push_actions, apply_push_action
+from sokoban.push_actions import get_push_actions, apply_push_action_real
 from policy.ollama_policy import OllamaPolicy
 
 
@@ -175,9 +175,20 @@ def mcts_llm_search(
             node.untried_actions.remove(action)
             
             direction, box_pos, walk_cost = action
-            next_state = apply_push_action(node.state, direction, box_pos)
+            result = apply_push_action_real(node.state, direction, box_pos)
             
-            if next_state is None or corner_deadlock(next_state):
+            if result is None:
+                reward = -10.0
+                for n in [node] + path:
+                    n.visits += 1
+                    n.value += reward
+                root.visits += 1
+                root.value += reward
+                continue
+            
+            next_state, real_walk_cost = result
+            
+            if corner_deadlock(next_state):
                 reward = -10.0
                 for n in [node] + path:
                     n.visits += 1

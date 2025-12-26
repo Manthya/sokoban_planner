@@ -18,7 +18,7 @@ from collections import deque
 
 from sokoban.state import SokobanState, build_state_from_lines
 from sokoban.simulator import corner_deadlock, step
-from sokoban.push_actions import get_push_actions, apply_push_action, flood_fill_reachable
+from sokoban.push_actions import get_push_actions, apply_push_action_real, flood_fill_reachable
 from policy.ollama_policy import OllamaPolicy
 
 
@@ -40,7 +40,7 @@ async def health_check():
 
 class SokobanLevel(BaseModel):
     level: str
-    max_time: Optional[int] = 600
+    max_time: Optional[int] = 2000
     solver_type: Optional[str] = "plateau-llm"  # "plateau-llm" or "llm-wa"
 
 
@@ -79,6 +79,9 @@ class SolutionResponse(BaseModel):
 # =====================================================================
 # 1. Push-only solver (same style as server.py push version)
 # =====================================================================
+# Note: apply_push_action_real() is now imported from sokoban.push_actions
+# to maintain consistency with eval scripts
+
 def box_goal_heuristic(state: SokobanState, cache: dict = None) -> float:
     if cache is not None:
         state_hash = hash(state)
@@ -100,7 +103,7 @@ def box_goal_heuristic(state: SokobanState, cache: dict = None) -> float:
 
 def solve_with_plateau_llm_pushes(
     start: SokobanState,
-    max_time: int = 600,
+    max_time: int = 2000,
     solver_type: str = "plateau-llm",
 ) -> dict:
     """
@@ -146,10 +149,10 @@ def solve_with_plateau_llm_pushes(
         max_expansions = 150000
         weight = 3.0
     elif num_boxes <= 6:
-        max_expansions = 450000
+        max_expansions = 650000
         weight = 3.0
     else:
-        max_expansions = 450000
+        max_expansions = 650000
         weight = 3.0
 
     plateau_threshold = 100 if solver_type == "plateau-llm" else 0
@@ -178,7 +181,7 @@ def solve_with_plateau_llm_pushes(
     best_f_score = f_score
     last_f_improvement = 0
     llm_dominance = 0.0
-    max_llm_calls = 500
+    max_llm_calls = 1000
     use_llm_ranking = True
 
     while open_set and expansions < max_expansions:
@@ -201,10 +204,9 @@ def solve_with_plateau_llm_pushes(
 
         plateau_size = expansions - last_f_improvement
 
+        # CORE INNOVATION: Dynamic LLM dominance based on plateau severity
         if expansions > 100:
             llm_dominance = min(0.9, plateau_size / 200.0)
-        else:
-            llm_dominance = 0.0 if plateau_threshold > 0 else 0.9
 
         push_actions = get_push_actions(current)
         if not push_actions:
@@ -238,12 +240,14 @@ def solve_with_plateau_llm_pushes(
                 print(f"⚠ LLM prediction error: {e}")
 
         for direction, box_pos, walk_cost in push_actions:
-            next_state = apply_push_action(current, direction, box_pos)
-            if next_state is None:
+            # Use real push macro instead of teleporting apply_push_action
+            result = apply_push_action_real(current, direction, box_pos)
+            if result is None:
                 continue
-
+            
+            next_state, real_walk_cost = result
             next_hash = hash(next_state)
-            new_g = g + walk_cost + 1
+            new_g = g + real_walk_cost + 1  # walks + 1 push
 
             if next_hash in g_scores and g_scores[next_hash] <= new_g:
                 continue
@@ -252,12 +256,23 @@ def solve_with_plateau_llm_pushes(
                 continue
 
             g_scores[next_hash] = new_g
-            new_action_history = action_history + [(direction, box_pos, walk_cost)]
+            new_action_history = action_history + [(direction, box_pos, real_walk_cost)]
 
             if next_state.is_goal():
+                # Reconstruct state sequence by replaying actions
+                state_sequence = [start]
+                current_replay = start
+                for dir, box, wcost in new_action_history:
+                    result = apply_push_action_real(current_replay, dir, box)
+                    if result:
+                        next_replay, _ = result
+                        state_sequence.append(next_replay)
+                        current_replay = next_replay
+                
                 return {
                     "solved": True,
                     "actions": new_action_history,
+                    "state_sequence": state_sequence,
                     "expansions": expansions,
                     "time": time.time() - t0,
                     "llm_calls": llm_calls,
@@ -301,140 +316,221 @@ def solve_with_plateau_llm_pushes(
 
 
 # =====================================================================
-# 2. From push macros → full moves (walk + push) for visualization
+# 2. Move reconstruction from state sequence
 # =====================================================================
+def reconstruct_moves_from_states(
+    state_sequence: List[SokobanState], actions: List[Tuple]
+) -> List[Dict]:
+    """
+    Reconstruct full move sequence from solver's state sequence.
+    For each transition, find walks then execute push.
+    """
+    dir_map = {"U": (-1, 0), "D": (1, 0), "L": (0, -1), "R": (0, 1)}
+    
+    print("\n" + "=" * 60)
+    print("STATE-BASED MOVE RECONSTRUCTION")
+    print("=" * 60)
+    print(f"State sequence length: {len(state_sequence)}")
+    print(f"Push actions: {len(actions)}")
+    
+    all_moves = []
+    
+    for i in range(len(actions)):
+        current_state = state_sequence[i]
+        next_state = state_sequence[i + 1]
+        direction, box_pos, walk_cost = actions[i]
+        box_pos = tuple(box_pos)
+        
+        dr, dc = dir_map[direction]
+        push_from = (box_pos[0] - dr, box_pos[1] - dc)
+        box_after = (box_pos[0] + dr, box_pos[1] + dc)
+        
+        print(f"\nTransition {i + 1}: {direction} box at {box_pos}")
+        print(f"  Player: {current_state.player} -> {next_state.player}")
+        
+        # Find walk path to push position
+        if current_state.player != push_from:
+            path_moves = find_walk_path(current_state, push_from, dir_map)
+            if not path_moves:
+                print(f"  ❌ Cannot find walk path to {push_from}")
+                # Try direct reconstruction without walks
+                # This shouldn't happen since solver verified it
+                return []
+            
+            # Add walk moves
+            temp_state = current_state
+            for walk_dir, player_before, player_after, state_ascii in path_moves:
+                all_moves.append({
+                    "move_type": "walk",
+                    "direction": walk_dir,
+                    "player_before": player_before,
+                    "player_after": player_after,
+                    "box_before": None,
+                    "box_after": None,
+                    "state_ascii": state_ascii,
+                    "description": f"Walk {walk_dir}",
+                })
+                temp_state = step(temp_state, walk_dir)
+            
+            print(f"  ✓ Walked to {push_from} in {len(path_moves)} moves")
+        
+        # Add push move
+        all_moves.append({
+            "move_type": "push",
+            "direction": direction,
+            "player_before": push_from,
+            "player_after": next_state.player,
+            "box_before": box_pos,
+            "box_after": box_after,
+            "state_ascii": next_state.render_ascii(),
+            "description": f"PUSH #{i + 1}: {direction}",
+        })
+        print(f"  ✓ Push executed")
+    
+    print(f"\n✓ SUCCESS: Reconstructed {len(all_moves)} moves")
+    return all_moves
+
+
 def reconstruct_moves_from_pushes(
     initial_state: SokobanState, actions: List[Tuple]
 ) -> List[Dict]:
     """
-    Given push macros (direction, box_pos, walk_cost), reconstruct
-    full per-step moves using BFS + step() for walks, then a push.
+    Greedy reconstruction fallback: for each push, find shortest path to push position,
+    execute push, repeat. Use this only when state sequence is not available.
     """
     dir_map = {"U": (-1, 0), "D": (1, 0), "L": (0, -1), "R": (0, 1)}
-    detailed_moves: List[Dict] = []
-    current_state = initial_state
-    push_number = 0
-
+    
     print("\n" + "=" * 60)
-    print("STARTING MOVE RECONSTRUCTION (server2)")
+    print("GREEDY MOVE RECONSTRUCTION")
     print("=" * 60)
     print(f"Initial state:\n{initial_state.render_ascii()}")
     print(f"Player at: {initial_state.player}")
     print(f"Boxes at: {initial_state.boxes}")
     print(f"Total push actions: {len(actions)}")
-
-    for idx, (direction, box_pos, walk_cost) in enumerate(actions):
-        print(f"\n--- PUSH {idx + 1}/{len(actions)} ---")
-        print(f"Direction: {direction}, Box: {box_pos}, Walk cost: {walk_cost}")
-        print(f"Current player: {current_state.player}")
-        print(f"Current boxes: {current_state.boxes}")
-
+    print("\nPush sequence:")
+    for i, (direction, box_pos, walk_cost) in enumerate(actions):
+        print(f"  Push #{i+1}: {direction} box at {box_pos} (walk_cost={walk_cost})")
+    
+    all_moves = []
+    current_state = initial_state
+    
+    for push_idx, (direction, box_pos, walk_cost) in enumerate(actions):
         box_pos = tuple(box_pos)
-        push_number += 1
-
-        if box_pos not in current_state.boxes:
-            print(f"❌ ERROR: Box not at {box_pos}!")
-            print(f"   Available boxes: {current_state.boxes}")
-            break
-
         dr, dc = dir_map[direction]
         push_from = (box_pos[0] - dr, box_pos[1] - dc)
-        box_after = (box_pos[0] + dr, box_pos[1] + dc)
-
-        print(f"Push position needed: {push_from}")
-        print(f"Box will move: {box_pos} → {box_after}")
-
-        reachable = flood_fill_reachable(current_state)
-        print(f"Reachable positions: {len(reachable)}")
-
-        if push_from not in reachable:
-            print(f"❌ ERROR: Cannot reach {push_from} from {current_state.player}")
-            print(f"   Reachable: {reachable}")
-            break
-
-        # BFS to find walking path
-        queue = deque([(current_state.player, [])])
-        visited = {current_state.player}
-        walk_path: List[str] = []
-
-        while queue:
-            pos, path = queue.popleft()
-            if pos == push_from:
-                walk_path = path
-                break
-            for move_dir, (ddr, ddc) in dir_map.items():
-                next_pos = (pos[0] + ddr, pos[1] + ddc)
-                if (
-                    next_pos in reachable
-                    and next_pos not in visited
-                    and next_pos not in current_state.boxes
-                ):
-                    visited.add(next_pos)
-                    queue.append((next_pos, path + [move_dir]))
-
-        print(f"Walking path: {walk_path}")
-
-        # Execute walks
-        walk_failed = False
-        for walk_dir in walk_path:
-            old_player = current_state.player
-            next_state = step(current_state, walk_dir)
-
-            if next_state is None:
-                print(f"❌ Walk {walk_dir} FAILED at {old_player}")
-                walk_failed = True
-                break
-
-            detailed_moves.append(
-                {
+        
+        print(f"\n--- Push #{push_idx + 1}: {direction} box at {box_pos} ---")
+        print(f"  Need player at {push_from}, currently at {current_state.player}")
+        
+        # Step 1: Find path from current player position to push_from
+        if current_state.player != push_from:
+            path_moves = find_walk_path(current_state, push_from, dir_map)
+            if not path_moves:
+                print(f"  ❌ Cannot reach push position {push_from}")
+                print(f"  Current state:\n{current_state.render_ascii()}")
+                
+                # Debug: try to understand why
+                reachable = flood_fill_reachable(current_state)
+                print(f"  Reachable positions from {current_state.player}: {len(reachable)} cells")
+                print(f"  Is target {push_from} in reachable? {push_from in reachable}")
+                if push_from in current_state.walls:
+                    print(f"  ⚠ Target is a WALL!")
+                if push_from in current_state.boxes:
+                    print(f"  ⚠ Target is occupied by a BOX!")
+                
+                return []
+            
+            # Execute walk moves
+            for walk_dir, player_before, player_after, state_ascii in path_moves:
+                all_moves.append({
                     "move_type": "walk",
                     "direction": walk_dir,
-                    "player_before": old_player,
-                    "player_after": next_state.player,
+                    "player_before": player_before,
+                    "player_after": player_after,
                     "box_before": None,
                     "box_after": None,
-                    "state_ascii": next_state.render_ascii(),
+                    "state_ascii": state_ascii,
                     "description": f"Walk {walk_dir}",
-                }
-            )
-            current_state = next_state
-
-        if walk_failed:
-            break
-
-        if current_state.player != push_from:
-            print("❌ ERROR: Player not at push position after walking!")
-            print(f"   At: {current_state.player}, Need: {push_from}")
-            break
-
-        # Execute push via step()
-        old_player = current_state.player
-        old_boxes = current_state.boxes
+                })
+                # Update current state by applying walk
+                current_state = step(current_state, walk_dir)
+                if current_state is None:
+                    print(f"  ❌ Walk failed unexpectedly")
+                    return []
+            
+            print(f"  ✓ Walked to {push_from} in {len(path_moves)} moves")
+        
+        # Step 2: Execute the push
+        if box_pos not in current_state.boxes:
+            print(f"  ❌ Box not at expected position {box_pos}")
+            print(f"  Boxes are at: {current_state.boxes}")
+            return []
+        
         push_state = step(current_state, direction)
+        if push_state is None or push_state.boxes == current_state.boxes:
+            print(f"  ❌ Push execution failed")
+            return []
+        
+        box_after = (box_pos[0] + dr, box_pos[1] + dc)
+        all_moves.append({
+            "move_type": "push",
+            "direction": direction,
+            "player_before": current_state.player,
+            "player_after": push_state.player,
+            "box_before": box_pos,
+            "box_after": box_after,
+            "state_ascii": push_state.render_ascii(),
+            "description": f"PUSH #{push_idx + 1}: {direction}",
+        })
+        
+        current_state = push_state
+        print(f"  ✓ Push executed, player now at {current_state.player}")
+    
+    print(f"\n✓ SUCCESS: All {len(actions)} pushes executed")
+    print(f"Total moves: {len(all_moves)}")
+    return all_moves
 
-        if push_state and old_boxes != push_state.boxes:
-            detailed_moves.append(
-                {
-                    "move_type": "push",
-                    "direction": direction,
-                    "player_before": old_player,
-                    "player_after": push_state.player,
-                    "box_before": box_pos,
-                    "box_after": box_after,
-                    "state_ascii": push_state.render_ascii(),
-                    "description": f"PUSH #{push_number}: {direction}",
-                }
-            )
-            current_state = push_state
-        else:
-            print("❌ Push FAILED during reconstruction")
-            break
 
-    print("\n" + "=" * 60)
-    print(f"RECONSTRUCTION COMPLETE - {len(detailed_moves)} moves")
-    print("=" * 60 + "\n")
-
-    return detailed_moves
+def find_walk_path(state: SokobanState, target_pos: Tuple[int, int], dir_map: dict) -> List[Tuple]:
+    """
+    BFS to find shortest walk path from state.player to target_pos.
+    Returns list of (direction, player_before, player_after, state_ascii) tuples.
+    """
+    if state.player == target_pos:
+        return []
+    
+    # Pre-check: is target reachable at all?
+    reachable = flood_fill_reachable(state)
+    if target_pos not in reachable:
+        return []
+    
+    queue = deque([(state, [])])
+    visited = {state.player}
+    max_iterations = 10000
+    iterations = 0
+    
+    while queue and iterations < max_iterations:
+        iterations += 1
+        current_state, path = queue.popleft()
+        
+        if current_state.player == target_pos:
+            return path
+        
+        for direction, (dr, dc) in dir_map.items():
+            next_state = step(current_state, direction)
+            
+            # Only walk moves (boxes unchanged)
+            if next_state is None or next_state.boxes != current_state.boxes:
+                continue
+            
+            if next_state.player in visited:
+                continue
+            
+            visited.add(next_state.player)
+            new_path = path + [(direction, current_state.player, next_state.player, next_state.render_ascii())]
+            queue.append((next_state, new_path))
+    
+    return []  # No path found
 
 
 # =====================================================================
@@ -482,10 +578,15 @@ async def solve_level(request: SokobanLevel):
                 for direction, box_pos, walk_cost in result["actions"]
             ]
 
-            # 2) Full moves from pushes
-            detailed_moves_raw = reconstruct_moves_from_pushes(
-                initial_state, result["actions"]
-            )
+            # 2) Full moves from states (preferred) or pushes (fallback)
+            if "state_sequence" in result and result["state_sequence"]:
+                detailed_moves_raw = reconstruct_moves_from_states(
+                    result["state_sequence"], result["actions"]
+                )
+            else:
+                detailed_moves_raw = reconstruct_moves_from_pushes(
+                    initial_state, result["actions"]
+                )
 
             detailed_moves = [
                 DetailedMove(
